@@ -204,7 +204,7 @@ fauth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(function () {})
 const FV = firebase.firestore.FieldValue;
 const EMAIL_SUFFIX = '@sims-pos.app';
 const STORES = ['users', 'products', 'sales', 'expenses', 'activity', 'settings', 'debtors', 'debtSales', 'debtPayments'];
-const WINDOW_DAYS = { sales: 90, activity: 30 };
+const WINDOW_DAYS = { sales: 30, activity: 14 };
 const cache = {};
 STORES.forEach(function (s) { cache[s] = new Map(); });
 const loadedFrom = {};
@@ -342,7 +342,14 @@ async function getSetting(key, fallback) {
 const row = await getOne('settings', key);
 return row ? row.value : fallback;
 }
-async function setSetting(key, value) { await put('settings', { key, value }); }
+async function setSetting(key, value) {
+  await put('settings', { key, value });
+  if (key === 'shopName') { publishShopName(value); }
+}
+function publishShopName(name) {
+  try { localStorage.setItem('shopName', name); } catch (e) {}
+  fdb.doc('meta/public').set({ shopName: String(name || '').slice(0, 80), updatedAt: Date.now() }).catch(function () {});
+}
 async function hashPin(pin) {
 const enc = new TextEncoder().encode(pin);
 const buf = await crypto.subtle.digest('SHA-256', enc);
@@ -3226,6 +3233,7 @@ async function enterApp(silent) {
   }, function () {}));
   state.currentUser = { id: r.userId, name: r.name, role: r.role };
   CUR = await currencySymbol();
+  if (r.role === 'admin') { const sn = await getSetting('shopName', ''); if (sn) publishShopName(sn); }
   logActivity('login', r.name + ' logged in');
   renderApp();
   return true;
@@ -3268,12 +3276,24 @@ function renderLogin(stage) {
   document.getElementById('loginUsername').focus();
 }
 async function loadLoginMeta() {
-  let shopName = 'Shop POS';
-  try { shopName = localStorage.getItem('shopName') || shopName; } catch (e) {}
-  const el1 = document.getElementById('loginShopName');
-  const el2 = document.getElementById('loginLogo');
-  if (el1) el1.textContent = shopName;
-  if (el2) el2.textContent = shopName.charAt(0).toUpperCase();
+  function show(name) {
+    const el1 = document.getElementById('loginShopName');
+    const el2 = document.getElementById('loginLogo');
+    if (el1) el1.textContent = name;
+    if (el2) el2.textContent = name.charAt(0).toUpperCase();
+    document.title = name;
+  }
+  let cached = '';
+  try { cached = localStorage.getItem('shopName') || ''; } catch (e) {}
+  show(cached || 'Shop POS');
+  try {
+    const snap = await fdb.doc('meta/public').get();
+    if (snap.exists && snap.data().shopName) {
+      const name = String(snap.data().shopName);
+      show(name);
+      try { localStorage.setItem('shopName', name); } catch (e) {}
+    }
+  } catch (e) {}
 }
 function startForgot() { toast('Ask an admin to create a new account for you in Users.', 5000); }
 async function attemptLogin() {
